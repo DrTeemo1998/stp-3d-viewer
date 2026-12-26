@@ -29,6 +29,7 @@ button:active{transform:translateY(1px)}
 button.primary{background:var(--accent2); border-color:var(--accent2); color:#fff; font-weight:600}
 button.active{background:var(--accent); border-color:var(--accent); color:#fff; font-weight:600}
 button:disabled{opacity:.45; cursor:not-allowed}
+select{font:inherit; color:var(--text); background:var(--bg); border:1px solid var(--border); border-radius:9px; padding:9px 11px; width:100%; min-height:40px}
 input[type=search],input[type=text]{font:inherit; color:var(--text); background:var(--bg);
   border:1px solid var(--border); border-radius:9px; padding:9px 11px; width:100%; min-height:40px}
 input[type=range]{width:100%; accent-color:var(--accent); height:32px}
@@ -130,7 +131,7 @@ aside h2{font-size:13px; text-transform:uppercase; letter-spacing:.06em; color:v
 </head>
 <body>
 <header>
-  <div class="logo"><img src="icon.svg" alt=""><div><div class="t">STP 3D Viewer</div><div class="v">Xem bản vẽ 3D · v1.1.0</div></div></div>
+  <div class="logo"><img src="icon.svg" alt=""><div><div class="t">STP 3D Viewer</div><div class="v">Xem bản vẽ 3D · v1.1.1</div></div></div>
   <button id="btnOpen" class="primary">📂 Mở file</button>
   <button id="btnSample">🧊 Mở file mẫu</button>
   <span id="fileName"></span>
@@ -181,6 +182,14 @@ aside h2{font-size:13px; text-transform:uppercase; letter-spacing:.06em; color:v
         <button data-color="single">Một màu</button>
         <button data-color="palette">Màu theo chi tiết</button>
       </div>
+      <div style="height:10px"></div>
+      <label for="meshQuality">Chất lượng lưới khi mở file (file lớn nên chọn Nhanh)</label>
+      <select id="meshQuality" style="margin-top:5px">
+        <option value="auto" selected>Tự động theo dung lượng file</option>
+        <option value="fast">Nhanh — lưới thưa, mở file lớn tốt nhất</option>
+        <option value="balanced">Cân bằng</option>
+        <option value="fine">Mịn — đẹp nhất, file lớn sẽ rất lâu</option>
+      </select>
       <div style="height:8px"></div>
       <div class="grid2">
         <button id="btnOrtho" aria-pressed="false">Chiếu song song</button>
@@ -290,6 +299,7 @@ window.__pendingFile = null;
 <script type="module">
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 
 const $ = (s) => document.querySelector(s);
 const viewport = $('#viewport');
@@ -400,21 +410,27 @@ function readerFor(name, buffer){
   if (n.includes('.stp') || n.includes('.step')) return 'ReadStepFile';
   if (n.includes('.igs') || n.includes('.iges')) return 'ReadIgesFile';
   if (n.includes('.brep') || n.includes('.brp')) return 'ReadBrepFile';
+  if (n.includes('.glb') || n.includes('.gltf')) return 'GLTF';
   // No/unknown extension: sniff the content (STEP files start with ISO-10303-21).
   if (buffer && buffer.byteLength){
     const head = new TextDecoder('utf-8', { fatal:false })
       .decode(new Uint8Array(buffer.slice(0, Math.min(8192, buffer.byteLength))));
     if (head.includes('ISO-10303-21') || head.includes('FILE_SCHEMA')) return 'ReadStepFile';
     if (head.includes('CASCADE Topology') || head.includes('DBRep_DrawableShape')) return 'ReadBrepFile';
+    if (head.startsWith('glTF')) return 'GLTF';
   }
   return null;
 }
 
 function paramsForSize(bytes){
-  if (bytes > 20*1024*1024)
-    return { linearUnit:'millimeter', linearDeflectionType:'bounding_box_ratio', linearDeflection:0.01, angularDeflection:1.0 };
-  if (bytes > 8*1024*1024)
-    return { linearUnit:'millimeter', linearDeflectionType:'bounding_box_ratio', linearDeflection:0.005, angularDeflection:0.8 };
+  const q = ($('#meshQuality') && $('#meshQuality').value) || 'auto';
+  const mk = (d,a) => ({ linearUnit:'millimeter', linearDeflectionType:'bounding_box_ratio',
+                         linearDeflection:d, angularDeflection:a });
+  if (q === 'fast') return mk(0.03, 1.5);
+  if (q === 'balanced') return mk(0.004, 0.8);
+  if (q === 'fine') return PARAMS;
+  if (bytes > 20*1024*1024) return mk(0.01, 1.0);
+  if (bytes > 8*1024*1024) return mk(0.005, 0.8);
   return PARAMS;
 }
 
@@ -517,12 +533,23 @@ async function loadBuffer(buffer, name){
   const started = Date.now();
   const timer = setInterval(() => {
     const sec = Math.round((Date.now() - started) / 1000);
-    $('#loadingElapsed').textContent = 'Đã xử lý ' + sec + ' giây…';
+    let hint = '';
+    if (sec >= 180) hint = ' — file rất lớn, nếu chờ quá lâu bạn bấm Hủy rồi gửi file cho Muse chuyển sang GLB nhẹ hơn.';
+    else if (sec >= 60) hint = ' — file lớn vẫn đang xử lý, bạn chờ thêm nhé.';
+    $('#loadingElapsed').textContent = 'Đã xử lý ' + sec + ' giây…' + hint;
   }, 500);
   await nextFrame();
   try {
-    const attempts = [paramsForSize(size), null,
-      { linearUnit:'millimeter', linearDeflectionType:'bounding_box_ratio', linearDeflection:0.02, angularDeflection:1.2 }];
+    if (reader === 'GLTF'){
+      setLoading(true, 'Đang mở mô hình GLB…', name + ' · ' + fmtBytes(size));
+      await buildGltfModel(buffer, name, size);
+      toast('Đã mở “' + name + '” — ' + state.parts.length + ' chi tiết.');
+      return;
+    }
+    const first = paramsForSize(size);
+    const attempts = [first,
+      { linearUnit:'millimeter', linearDeflectionType:'bounding_box_ratio',
+        linearDeflection: Math.max(first.linearDeflection * 3, 0.02), angularDeflection: 1.4 }];
     let result = null;
     try {
       result = await parseInWorker(buffer.slice(0), reader, attempts, (step) => {
@@ -589,7 +616,7 @@ async function loadSample(){
   setLoading(true, 'Đang tải file mẫu…', 'sample.stp');
   await nextFrame();
   try {
-    const res = await fetch('./sample.stp?v=1.1.0', { cache: 'no-cache' });
+    const res = await fetch('./sample.stp?v=1.1.1', { cache: 'no-cache' });
     if (!res.ok) throw new Error('HTTP ' + res.status);
     await loadBuffer(await res.arrayBuffer(), 'sample.stp');
   } catch(e){ setLoading(false); toast('Không tải được file mẫu: ' + e.message, true); }
@@ -607,6 +634,48 @@ function disposeModel(){
 function meshDisplayName(mesh, rootNames, idx){
   const n = (mesh.name || '').trim() || (rootNames[idx] || '').trim();
   return n || ('Chi tiết ' + (idx + 1));
+}
+
+async function buildGltfModel(buffer, name, fileSize){
+  const loader = new GLTFLoader();
+  const gltf = await loader.parseAsync(buffer, '');
+  disposeModel();
+  gltf.scene.updateMatrixWorld(true);
+  const bbox = new THREE.Box3(); let totalTri = 0;
+  gltf.scene.traverse((obj) => {
+    if (!obj.isMesh || !obj.geometry) return;
+    const geom = obj.geometry.clone().applyMatrix4(obj.matrixWorld);
+    if (!geom.getAttribute('normal')) geom.computeVertexNormals();
+    const srcMat = Array.isArray(obj.material) ? obj.material[0] : obj.material;
+    const origColor = (srcMat && srcMat.color) ? srcMat.color.clone() : null;
+    const material = new THREE.MeshStandardMaterial({
+      color: 0xb8c4d4, metalness: 0.08, roughness: 0.55, side: THREE.DoubleSide,
+      vertexColors: !!geom.getAttribute('color'),
+      clippingPlanes: state.sectionOn ? [clipPlane] : null,
+    });
+    const mesh = new THREE.Mesh(geom, material);
+    mesh.userData.partIndex = state.parts.length;
+    geom.computeBoundingBox();
+    bbox.union(geom.boundingBox);
+    const center = geom.boundingBox.getCenter(new THREE.Vector3());
+    const triCount = (geom.index ? geom.index.count : geom.getAttribute('position').count) / 3;
+    totalTri += triCount;
+    state.parts.push({ mesh, edges:null, name: obj.name || ('Chi tiết ' + (state.parts.length + 1)),
+      origColor, hasVertexColors: !!geom.getAttribute('color'), triCount, center, visible:true });
+    modelGroup.add(mesh);
+  });
+  if (!state.parts.length) throw new Error('File GLB không chứa chi tiết 3D nào.');
+  state.modelName = name; state.fileSize = fileSize; state.bbox = bbox;
+  bbox.getCenter(state.center); bbox.getSize(state.size);
+  state.diag = Math.max(state.size.length(), 1e-6);
+  state.totalTri = totalTri;
+  $('#empty').style.display = 'none';
+  $('#fileName').textContent = name;
+  document.title = name + ' — STP 3D Viewer';
+  buildGridAxes();
+  applyColorMode(); applyDisplayMode(); applyExplode(); updateSection();
+  renderPartList(); renderInfo(); selectPart(-1);
+  setView('iso');
 }
 
 function buildModel(result, name, fileSize){
