@@ -1,4 +1,4 @@
-# STP 3D Viewer — Xem bản vẽ 3D (v1.0.0)
+# STP 3D Viewer — Xem bản vẽ 3D (v1.0.1)
 
 Ứng dụng web xem file bản vẽ 3D **.stp / .step** (hỗ trợ thêm .igs/.iges, .brep) ngay trong trình duyệt — điện thoại và máy tính. File được xử lý hoàn toàn trên máy của bạn, **không tải lên máy chủ**.
 
@@ -20,7 +20,7 @@
 - [occt-import-js](https://github.com/kovacsv/occt-import-js) 0.0.23 (OpenCascade biên dịch WebAssembly, giấy phép LGPL-2.1) — đọc STEP/IGES/BREP, xuất đơn vị mm.
 
 ## File mẫu
-`sample.stp` là file STEP AP214 do dự án này tự tạo (10 chi tiết có màu: đế, 2 cột, xà ngang, gân tam giác, trụ lục giác, 4 bu-lông; kích thước bao 140 × 90 × ~154 mm) để thử app ngay mà không cần sẵn file.
+`sample.stp` là cụm lắp ráp mẫu `as1-oc-214.stp` (STEP AP214) từ thư viện kiểm thử CAx-IF (https://www.cax-if.org/cax/cax_stepLib.php), lấy qua bộ test của occt-import-js, để thử app ngay mà không cần sẵn file.
 
 ## Chạy thử tại chỗ
 Cần phục vụ qua HTTP (không mở trực tiếp `file://` vì module/WASM):
