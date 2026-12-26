@@ -1,6 +1,6 @@
-// STP 3D Viewer v1.1.1 — offline cache
-const CACHE = 'stp-3d-viewer-v1.1.1';
-const SHELL = ['./', './index.html', './manifest.json', './icon.svg', './icon-192.png', './icon-512.png', './apple-touch-icon.png', './sample.stp'];
+// STP 3D Viewer v1.2.0 — offline cache
+const CACHE = 'stp-3d-viewer-v1.2.0';
+const SHELL = ['./', './index.html', './manifest.json', './icon.svg', './icon-192.png', './icon-512.png', './apple-touch-icon.png', './sample.stp', './three.module.js', './OrbitControls.js', './GLTFLoader.js', './BufferGeometryUtils.js', './occt-import-js.js'];
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));
 });

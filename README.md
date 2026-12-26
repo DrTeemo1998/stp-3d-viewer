@@ -1,4 +1,4 @@
-# STP 3D Viewer — Xem bản vẽ 3D (v1.1.1)
+# STP 3D Viewer — Xem bản vẽ 3D (v1.2.0)
 
 Ứng dụng web xem file bản vẽ 3D **.stp / .step** (hỗ trợ thêm .igs/.iges, .brep) ngay trong trình duyệt — điện thoại và máy tính. File được xử lý hoàn toàn trên máy của bạn, **không tải lên máy chủ**.
 
@@ -25,3 +25,9 @@
 ## Chạy thử tại chỗ
 Cần phục vụ qua HTTP (không mở trực tiếp `file://` vì module/WASM):
 `python3 -m http.server 8000` rồi mở `http://localhost:8000/`.
+
+
+## Thư viện đóng gói sẵn (v1.2.0)
+App tự chứa toàn bộ thư viện ngay trên GitHub Pages, không phụ thuộc CDN bên ngoài:
+`three.module.js`, `OrbitControls.js`, `GLTFLoader.js` (three.js 0.160.0, giấy phép MIT)
+và `occt-import-js.js` + `occt-import-js.wasm` (occt-import-js 0.0.23 / OpenCascade, MIT / LGPL-2.1).

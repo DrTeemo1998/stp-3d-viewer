@@ -121,17 +121,11 @@ aside h2{font-size:13px; text-transform:uppercase; letter-spacing:.06em; color:v
   #measureHud{bottom:64px}
 }
 </style>
-<script type="importmap">
-{"imports":{
-  "three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
-  "three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
-}}
-</script>
-<script src="https://cdn.jsdelivr.net/npm/occt-import-js@0.0.23/dist/occt-import-js.js"></script>
+<script src="occt-import-js.js"></script>
 </head>
 <body>
 <header>
-  <div class="logo"><img src="icon.svg" alt=""><div><div class="t">STP 3D Viewer</div><div class="v">Xem bản vẽ 3D · v1.1.1</div></div></div>
+  <div class="logo"><img src="icon.svg" alt=""><div><div class="t">STP 3D Viewer</div><div class="v">Xem bản vẽ 3D · v1.2.0</div></div></div>
   <button id="btnOpen" class="primary">📂 Mở file</button>
   <button id="btnSample">🧊 Mở file mẫu</button>
   <span id="fileName"></span>
@@ -243,7 +237,7 @@ aside h2{font-size:13px; text-transform:uppercase; letter-spacing:.06em; color:v
     </section>
   </aside>
 </main>
-<div id="loading"><div class="box"><div class="spinner"></div><div id="loadingStep">Đang tải…</div><div id="loadingSub"></div><div id="loadingElapsed" style="color:var(--accent);font-size:13px;margin-top:8px;font-variant-numeric:tabular-nums"></div><button id="btnCancelLoad" style="margin-top:14px;display:none">Hủy mở file</button></div></div>
+<div id="loading"><div class="box"><div class="spinner"></div><div id="loadingStep">Đang tải…</div><div id="loadingSub"></div><div id="loadingElapsed" style="color:var(--accent);font-size:13px;margin-top:8px;font-variant-numeric:tabular-nums"></div><button id="btnCancelLoad" style="margin-top:14px;display:none">Hủy mở file</button><button id="btnReloadLoad" class="primary" style="margin-top:14px;display:none">Tải lại trang</button></div></div>
 <div id="dropOverlay">Thả file vào đây để mở</div>
 <div id="toast" role="status"></div>
 <div id="help"><div class="box">
@@ -268,6 +262,8 @@ window.__pendingFile = null;
 (function(){
   var input = document.getElementById('fileInput');
   function openPicker(){ input.value = ''; input.click(); }
+  var reloadBtn = document.getElementById('btnReloadLoad');
+  if (reloadBtn) reloadBtn.addEventListener('click', function(){ location.reload(); });
   ['btnOpen','btnOpen2'].forEach(function(id){
     var b = document.getElementById(id);
     if (b) b.addEventListener('click', openPicker);
@@ -288,18 +284,22 @@ window.__pendingFile = null;
     window.__pendingFile = f;
     window.__fileWatchdog = setTimeout(function(){
       if (!window.__handleFile && lo){
+        var sp = lo.querySelector('.spinner');
+        if (sp) sp.style.display = 'none';
         document.getElementById('loadingStep').textContent = 'Bộ máy 3D chưa tải xong';
         document.getElementById('loadingSub').textContent =
-          'Mạng có thể đang chậm hoặc bị chặn. Hãy kiểm tra mạng rồi tải lại trang và chọn file lại.';
+          'Trang chưa tải được thư viện 3D. Hãy bấm Tải lại trang, đợi vài giây rồi chọn file lại. Nếu vẫn vậy, hãy thử trình duyệt khác (Chrome/Edge/Safari bản mới).';
+        var rb = document.getElementById('btnReloadLoad');
+        if (rb) rb.style.display = 'inline-block';
       }
     }, 25000);
   });
 })();
 </script>
 <script type="module">
-import * as THREE from 'three';
-import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import * as THREE from './three.module.js';
+import { OrbitControls } from './OrbitControls.js';
+import { GLTFLoader } from './GLTFLoader.js';
 
 const $ = (s) => document.querySelector(s);
 const viewport = $('#viewport');
@@ -394,7 +394,7 @@ function getOcct(){
     if (typeof window.occtimportjs !== 'function')
       return Promise.reject(new Error('Không tải được thư viện đọc STEP (cần mạng ở lần mở đầu tiên). Hãy kiểm tra mạng rồi thử lại.'));
     const p = window.occtimportjs({
-      locateFile: (path) => 'https://cdn.jsdelivr.net/npm/occt-import-js@0.0.23/dist/' + path
+      locateFile: (path) => new URL('./' + path, location.href).href
     });
     occtPromise = Promise.race([
       p,
@@ -437,12 +437,14 @@ function paramsForSize(bytes){
 /* Parse in a Web Worker so a large STEP (25-30 MB) never freezes the page:
    the loading spinner and elapsed timer keep running, and the user can cancel. */
 let parseWorker = null, parseSeq = 0, parsePending = null;
+const OCCT_JS_URL = new URL('./occt-import-js.js', location.href).href;
+const OCCT_DIR_URL = new URL('./', location.href).href;
 const WORKER_SRC = `
-importScripts('https://cdn.jsdelivr.net/npm/occt-import-js@0.0.23/dist/occt-import-js.js');
+importScripts('${'${OCCT_JS_URL}'}');
 let occtPromise = null;
 function getOcct(){
   if (!occtPromise) occtPromise = occtimportjs({
-    locateFile: function(p){ return 'https://cdn.jsdelivr.net/npm/occt-import-js@0.0.23/dist/' + p; }
+    locateFile: function(p){ return '${'${OCCT_DIR_URL}'}' + p; }
   });
   return occtPromise;
 }
@@ -616,7 +618,7 @@ async function loadSample(){
   setLoading(true, 'Đang tải file mẫu…', 'sample.stp');
   await nextFrame();
   try {
-    const res = await fetch('./sample.stp?v=1.1.1', { cache: 'no-cache' });
+    const res = await fetch('./sample.stp?v=1.2.0', { cache: 'no-cache' });
     if (!res.ok) throw new Error('HTTP ' + res.status);
     await loadBuffer(await res.arrayBuffer(), 'sample.stp');
   } catch(e){ setLoading(false); toast('Không tải được file mẫu: ' + e.message, true); }
