@@ -130,7 +130,7 @@ aside h2{font-size:13px; text-transform:uppercase; letter-spacing:.06em; color:v
 </head>
 <body>
 <header>
-  <div class="logo"><img src="icon.svg" alt=""><div><div class="t">STP 3D Viewer</div><div class="v">Xem bản vẽ 3D · v1.0.3</div></div></div>
+  <div class="logo"><img src="icon.svg" alt=""><div><div class="t">STP 3D Viewer</div><div class="v">Xem bản vẽ 3D · v1.0.4</div></div></div>
   <button id="btnOpen" class="primary">📂 Mở file</button>
   <button id="btnSample">🧊 Mở file mẫu</button>
   <span id="fileName"></span>
@@ -266,8 +266,24 @@ window.__pendingFile = null;
   input.addEventListener('change', function(){
     var f = input.files && input.files[0];
     if (!f) return;
-    if (window.__handleFile) window.__handleFile(f);
-    else window.__pendingFile = f;
+    // Immediate feedback even if the 3D engine module is still loading.
+    var kb = f.size < 1048576 ? Math.max(1, Math.round(f.size/1024)) + ' KB'
+                              : (f.size/1048576).toFixed(2).replace('.', ',') + ' MB';
+    var lo = document.getElementById('loading');
+    if (lo){
+      lo.style.display = 'flex';
+      document.getElementById('loadingStep').textContent = 'Đã chọn file, đang mở…';
+      document.getElementById('loadingSub').textContent = f.name + ' · ' + kb;
+    }
+    if (window.__handleFile){ window.__handleFile(f); return; }
+    window.__pendingFile = f;
+    window.__fileWatchdog = setTimeout(function(){
+      if (!window.__handleFile && lo){
+        document.getElementById('loadingStep').textContent = 'Bộ máy 3D chưa tải xong';
+        document.getElementById('loadingSub').textContent =
+          'Mạng có thể đang chậm hoặc bị chặn. Hãy kiểm tra mạng rồi tải lại trang và chọn file lại.';
+      }
+    }, 25000);
   });
 })();
 </script>
@@ -348,7 +364,7 @@ perspCam.position.set(160,-190,130); controls.target.set(0,0,40); controls.updat
 let toastTimer = null;
 function toast(msg, isError=false){
   const t = $('#toast'); t.textContent = msg; t.className = 'show' + (isError ? ' error' : '');
-  clearTimeout(toastTimer); toastTimer = setTimeout(()=>{ t.className=''; }, isError ? 6500 : 3600);
+  clearTimeout(toastTimer); toastTimer = setTimeout(()=>{ t.className=''; }, isError ? 14000 : 3600);
 }
 function setLoading(on, step='', sub=''){
   $('#loading').style.display = on ? 'flex' : 'none';
@@ -366,35 +382,79 @@ function fmtBytes(b){
 function getOcct(){
   if (!occtPromise){
     if (typeof window.occtimportjs !== 'function')
-      return Promise.reject(new Error('Không tải được thư viện đọc STEP (cần mạng ở lần mở đầu tiên).'));
-    occtPromise = window.occtimportjs({
+      return Promise.reject(new Error('Không tải được thư viện đọc STEP (cần mạng ở lần mở đầu tiên). Hãy kiểm tra mạng rồi thử lại.'));
+    const p = window.occtimportjs({
       locateFile: (path) => 'https://cdn.jsdelivr.net/npm/occt-import-js@0.0.23/dist/' + path
     });
+    occtPromise = Promise.race([
+      p,
+      new Promise((_, reject) => setTimeout(
+        () => reject(new Error('Tải bộ máy đọc STEP quá lâu (hơn 90 giây). Hãy kiểm tra mạng rồi thử lại.')), 90000))
+    ]).catch(err => { occtPromise = null; throw err; });
   }
   return occtPromise;
 }
 
-function readerFor(name){
-  const ext = name.toLowerCase().split('.').pop();
-  if (ext === 'stp' || ext === 'step') return 'ReadStepFile';
-  if (ext === 'igs' || ext === 'iges') return 'ReadIgesFile';
-  if (ext === 'brep' || ext === 'brp') return 'ReadBrepFile';
+function readerFor(name, buffer){
+  const n = name.toLowerCase();
+  if (n.includes('.stp') || n.includes('.step')) return 'ReadStepFile';
+  if (n.includes('.igs') || n.includes('.iges')) return 'ReadIgesFile';
+  if (n.includes('.brep') || n.includes('.brp')) return 'ReadBrepFile';
+  // No/unknown extension: sniff the content (STEP files start with ISO-10303-21).
+  if (buffer && buffer.byteLength){
+    const head = new TextDecoder('utf-8', { fatal:false })
+      .decode(new Uint8Array(buffer.slice(0, Math.min(8192, buffer.byteLength))));
+    if (head.includes('ISO-10303-21') || head.includes('FILE_SCHEMA')) return 'ReadStepFile';
+    if (head.includes('CASCADE Topology') || head.includes('DBRep_DrawableShape')) return 'ReadBrepFile';
+  }
   return null;
 }
 
+function paramsForSize(bytes){
+  if (bytes > 30*1024*1024)
+    return { linearUnit:'millimeter', linearDeflectionType:'bounding_box_ratio', linearDeflection:0.01, angularDeflection:1.0 };
+  if (bytes > 10*1024*1024)
+    return { linearUnit:'millimeter', linearDeflectionType:'bounding_box_ratio', linearDeflection:0.004, angularDeflection:0.8 };
+  return PARAMS;
+}
+
 async function loadBuffer(buffer, name){
-  const reader = readerFor(name);
-  if (!reader){ toast('Định dạng không hỗ trợ: “' + name + '”. Hãy chọn file .stp, .step (hoặc .igs, .brep).', true); return; }
+  if (!buffer || buffer.byteLength === 0){
+    toast('File “' + name + '” rỗng (0 byte), không có mô hình để mở.', true); return;
+  }
+  const reader = readerFor(name, buffer);
+  if (!reader){
+    toast('Không nhận diện được định dạng của “' + name + '”. Hãy chọn file bản vẽ .stp hoặc .step (hoặc .igs, .brep).', true);
+    return;
+  }
   setLoading(true, 'Đang đọc file…', name + ' · ' + fmtBytes(buffer.byteLength));
   await nextFrame();
   try {
+    setLoading(true, 'Đang tải bộ máy đọc STEP…', 'Lần đầu cần tải khoảng 7,6 MB, các lần sau sẽ nhanh hơn.');
     const occt = await getOcct();
-    setLoading(true, 'Đang dựng hình 3D…', 'File lớn có thể mất vài giây. File không rời khỏi máy của bạn.');
+    const big = buffer.byteLength > 10*1024*1024;
+    setLoading(true, 'Đang dựng hình 3D…',
+      name + ' · ' + fmtBytes(buffer.byteLength) +
+      (big ? ' — file lớn, có thể mất 10–60 giây, bạn chờ một chút nhé.' : ''));
     await nextFrame();
-    const result = occt[reader](new Uint8Array(buffer), PARAMS);
-    if (!result || !result.success || !Array.isArray(result.meshes) || result.meshes.length === 0)
-      throw new Error('Không đọc được mô hình 3D trong file này. File có thể bị hỏng, rỗng, hoặc không phải bản vẽ STEP/IGES/BREP hợp lệ.');
+    const bytes = new Uint8Array(buffer);
+    // Try quality params first, then defaults, then a coarse mesh (large assemblies).
+    let result = null;
+    const attempts = [paramsForSize(buffer.byteLength), null,
+      { linearUnit:'millimeter', linearDeflectionType:'bounding_box_ratio', linearDeflection:0.02, angularDeflection:1.2 }];
+    for (const params of attempts){
+      try { result = occt[reader](bytes, params); } catch(e){ result = null; }
+      if (result && result.success && Array.isArray(result.meshes) && result.meshes.length) break;
+      result = null;
+      await nextFrame();
+    }
+    if (!result)
+      throw new Error('Không đọc được mô hình 3D trong “' + name + '” (' + fmtBytes(buffer.byteLength) +
+        '). File có thể bị hỏng, không phải bản vẽ STEP hợp lệ, hoặc quá lớn với bộ nhớ của máy. ' +
+        'Bạn thử bấm “Mở file mẫu” để kiểm tra app, và gửi file này cho Muse để kiểm tra giúp.');
     buildModel(result, name, buffer.byteLength);
+    if (!state.parts.length)
+      throw new Error('File “' + name + '” không chứa chi tiết 3D nào hiển thị được.');
     toast('Đã mở “' + name + '” — ' + state.parts.length + ' chi tiết.');
   } catch (err) {
     console.error(err);
@@ -404,17 +464,26 @@ async function loadBuffer(buffer, name){
 
 async function loadFile(file){
   if (!file) return;
-  setLoading(true, 'Đang đọc file…', file.name);
+  setLoading(true, 'Đang đọc file…', file.name + ' · ' + fmtBytes(file.size));
   await nextFrame();
-  try { await loadBuffer(await file.arrayBuffer(), file.name); }
-  catch(e){ setLoading(false); toast('Không đọc được file: ' + e.message, true); }
+  try {
+    let buffer;
+    if (file.arrayBuffer) buffer = await file.arrayBuffer();
+    else buffer = await new Promise((resolve, reject) => {
+      const r = new FileReader();
+      r.onload = () => resolve(r.result);
+      r.onerror = () => reject(new Error('trình duyệt không đọc được file'));
+      r.readAsArrayBuffer(file);
+    });
+    await loadBuffer(buffer, file.name);
+  } catch(e){ setLoading(false); toast('Không đọc được file “' + file.name + '”: ' + e.message, true); }
 }
 
 async function loadSample(){
   setLoading(true, 'Đang tải file mẫu…', 'sample.stp');
   await nextFrame();
   try {
-    const res = await fetch('./sample.stp?v=1.0.2', { cache: 'no-cache' });
+    const res = await fetch('./sample.stp?v=1.0.4', { cache: 'no-cache' });
     if (!res.ok) throw new Error('HTTP ' + res.status);
     await loadBuffer(await res.arrayBuffer(), 'sample.stp');
   } catch(e){ setLoading(false); toast('Không tải được file mẫu: ' + e.message, true); }
@@ -876,6 +945,7 @@ function exportStl(){
 $('#btnSample').addEventListener('click', loadSample);
 $('#btnSample2').addEventListener('click', loadSample);
 window.__handleFile = loadFile;
+clearTimeout(window.__fileWatchdog);
 if (window.__pendingFile){ const f = window.__pendingFile; window.__pendingFile = null; loadFile(f); }
 
 let dragDepth = 0;
