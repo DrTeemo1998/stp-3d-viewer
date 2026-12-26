@@ -130,7 +130,7 @@ aside h2{font-size:13px; text-transform:uppercase; letter-spacing:.06em; color:v
 </head>
 <body>
 <header>
-  <div class="logo"><img src="icon.svg" alt=""><div><div class="t">STP 3D Viewer</div><div class="v">Xem bản vẽ 3D · v1.0.4</div></div></div>
+  <div class="logo"><img src="icon.svg" alt=""><div><div class="t">STP 3D Viewer</div><div class="v">Xem bản vẽ 3D · v1.1.0</div></div></div>
   <button id="btnOpen" class="primary">📂 Mở file</button>
   <button id="btnSample">🧊 Mở file mẫu</button>
   <span id="fileName"></span>
@@ -234,7 +234,7 @@ aside h2{font-size:13px; text-transform:uppercase; letter-spacing:.06em; color:v
     </section>
   </aside>
 </main>
-<div id="loading"><div class="box"><div class="spinner"></div><div id="loadingStep">Đang tải…</div><div id="loadingSub"></div></div></div>
+<div id="loading"><div class="box"><div class="spinner"></div><div id="loadingStep">Đang tải…</div><div id="loadingSub"></div><div id="loadingElapsed" style="color:var(--accent);font-size:13px;margin-top:8px;font-variant-numeric:tabular-nums"></div><button id="btnCancelLoad" style="margin-top:14px;display:none">Hủy mở file</button></div></div>
 <div id="dropOverlay">Thả file vào đây để mở</div>
 <div id="toast" role="status"></div>
 <div id="help"><div class="box">
@@ -411,11 +411,92 @@ function readerFor(name, buffer){
 }
 
 function paramsForSize(bytes){
-  if (bytes > 30*1024*1024)
+  if (bytes > 20*1024*1024)
     return { linearUnit:'millimeter', linearDeflectionType:'bounding_box_ratio', linearDeflection:0.01, angularDeflection:1.0 };
-  if (bytes > 10*1024*1024)
-    return { linearUnit:'millimeter', linearDeflectionType:'bounding_box_ratio', linearDeflection:0.004, angularDeflection:0.8 };
+  if (bytes > 8*1024*1024)
+    return { linearUnit:'millimeter', linearDeflectionType:'bounding_box_ratio', linearDeflection:0.005, angularDeflection:0.8 };
   return PARAMS;
+}
+
+/* Parse in a Web Worker so a large STEP (25-30 MB) never freezes the page:
+   the loading spinner and elapsed timer keep running, and the user can cancel. */
+let parseWorker = null, parseSeq = 0, parsePending = null;
+const WORKER_SRC = `
+importScripts('https://cdn.jsdelivr.net/npm/occt-import-js@0.0.23/dist/occt-import-js.js');
+let occtPromise = null;
+function getOcct(){
+  if (!occtPromise) occtPromise = occtimportjs({
+    locateFile: function(p){ return 'https://cdn.jsdelivr.net/npm/occt-import-js@0.0.23/dist/' + p; }
+  });
+  return occtPromise;
+}
+onmessage = async function(e){
+  const d = e.data;
+  try {
+    postMessage({ id:d.id, type:'status', step:'engine' });
+    const occt = await getOcct();
+    postMessage({ id:d.id, type:'status', step:'parse' });
+    const bytes = new Uint8Array(d.buffer);
+    let result = null;
+    for (const params of d.attempts){
+      try { result = occt[d.reader](bytes, params); } catch(_){ result = null; }
+      if (result && result.success && result.meshes && result.meshes.length) break;
+      result = null;
+      postMessage({ id:d.id, type:'status', step:'retry' });
+    }
+    const transfers = [];
+    if (result){
+      for (const m of result.meshes){
+        m.attributes.position.array = new Float32Array(m.attributes.position.array);
+        transfers.push(m.attributes.position.array.buffer);
+        if (m.attributes.normal && m.attributes.normal.array){
+          m.attributes.normal.array = new Float32Array(m.attributes.normal.array);
+          transfers.push(m.attributes.normal.array.buffer);
+        }
+        m.index.array = new Uint32Array(m.index.array);
+        transfers.push(m.index.array.buffer);
+      }
+    }
+    postMessage({ id:d.id, type:'result', result:result }, transfers);
+  } catch(err){
+    postMessage({ id:d.id, type:'error', message:String((err && err.message) || err) });
+  }
+};`;
+
+function getParseWorker(){
+  if (parseWorker) return parseWorker;
+  const url = URL.createObjectURL(new Blob([WORKER_SRC], { type:'text/javascript' }));
+  parseWorker = new Worker(url);
+  parseWorker.onmessage = (e) => {
+    const d = e.data;
+    if (!parsePending || d.id !== parsePending.id) return;
+    if (d.type === 'status') parsePending.onStatus(d.step);
+    else if (d.type === 'result'){ const p = parsePending; parsePending = null; p.resolve(d.result); }
+    else if (d.type === 'error'){ const p = parsePending; parsePending = null; p.reject(new Error(d.message)); }
+  };
+  parseWorker.onerror = () => {
+    if (parsePending){ const p = parsePending; parsePending = null;
+      p.reject(new Error('Bộ máy đọc STEP gặp lỗi. Hãy tải lại trang rồi thử lại.')); }
+    parseWorker = null;
+  };
+  return parseWorker;
+}
+
+function parseInWorker(buffer, reader, attempts, onStatus){
+  return new Promise((resolve, reject) => {
+    let worker;
+    try { worker = getParseWorker(); }
+    catch(e){ reject(e); return; }
+    const id = ++parseSeq;
+    parsePending = { id, resolve, reject, onStatus };
+    worker.postMessage({ id, reader, buffer, attempts }, [buffer]);
+  });
+}
+
+function cancelParsing(){
+  if (parseWorker){ parseWorker.terminate(); parseWorker = null; }
+  if (parsePending){ const p = parsePending; parsePending = null;
+    p.reject(new Error('Bạn đã hủy mở file.')); }
 }
 
 async function loadBuffer(buffer, name){
@@ -427,39 +508,64 @@ async function loadBuffer(buffer, name){
     toast('Không nhận diện được định dạng của “' + name + '”. Hãy chọn file bản vẽ .stp hoặc .step (hoặc .igs, .brep).', true);
     return;
   }
-  setLoading(true, 'Đang đọc file…', name + ' · ' + fmtBytes(buffer.byteLength));
+  const size = buffer.byteLength;
+  const big = size > 8*1024*1024;
+  setLoading(true, 'Đang mở file…', name + ' · ' + fmtBytes(size) +
+    (big ? ' — file lớn, quá trình dựng hình có thể mất 1–3 phút. Bạn giữ nguyên tab này nhé.' : ''));
+  const cancelBtn = $('#btnCancelLoad');
+  cancelBtn.style.display = 'inline-block';
+  const started = Date.now();
+  const timer = setInterval(() => {
+    const sec = Math.round((Date.now() - started) / 1000);
+    $('#loadingElapsed').textContent = 'Đã xử lý ' + sec + ' giây…';
+  }, 500);
   await nextFrame();
   try {
-    setLoading(true, 'Đang tải bộ máy đọc STEP…', 'Lần đầu cần tải khoảng 7,6 MB, các lần sau sẽ nhanh hơn.');
-    const occt = await getOcct();
-    const big = buffer.byteLength > 10*1024*1024;
-    setLoading(true, 'Đang dựng hình 3D…',
-      name + ' · ' + fmtBytes(buffer.byteLength) +
-      (big ? ' — file lớn, có thể mất 10–60 giây, bạn chờ một chút nhé.' : ''));
-    await nextFrame();
-    const bytes = new Uint8Array(buffer);
-    // Try quality params first, then defaults, then a coarse mesh (large assemblies).
-    let result = null;
-    const attempts = [paramsForSize(buffer.byteLength), null,
+    const attempts = [paramsForSize(size), null,
       { linearUnit:'millimeter', linearDeflectionType:'bounding_box_ratio', linearDeflection:0.02, angularDeflection:1.2 }];
-    for (const params of attempts){
-      try { result = occt[reader](bytes, params); } catch(e){ result = null; }
-      if (result && result.success && Array.isArray(result.meshes) && result.meshes.length) break;
-      result = null;
-      await nextFrame();
+    let result = null;
+    try {
+      result = await parseInWorker(buffer.slice(0), reader, attempts, (step) => {
+        if (step === 'engine')
+          setLoading(true, 'Đang tải bộ máy đọc STEP…',
+            name + ' · ' + fmtBytes(size) + ' — lần đầu cần tải khoảng 7,6 MB.');
+        else if (step === 'parse')
+          setLoading(true, 'Đang dựng hình 3D…',
+            name + ' · ' + fmtBytes(size) + (big ? ' — file lớn, bạn chờ một chút nhé.' : ''));
+        else if (step === 'retry')
+          setLoading(true, 'Đang thử lại với lưới thưa hơn…', name + ' · ' + fmtBytes(size));
+      });
+    } catch (workerErr) {
+      if (workerErr && /hủy/.test(workerErr.message)) throw workerErr;
+      // Worker unavailable (very old browser): fall back to main-thread parse.
+      console.warn('Worker parse failed, falling back:', workerErr);
+      const occt = await getOcct();
+      const bytes = new Uint8Array(buffer);
+      for (const params of attempts){
+        try { result = occt[reader](bytes, params); } catch(e){ result = null; }
+        if (result && result.success && Array.isArray(result.meshes) && result.meshes.length) break;
+        result = null;
+      }
     }
-    if (!result)
-      throw new Error('Không đọc được mô hình 3D trong “' + name + '” (' + fmtBytes(buffer.byteLength) +
+    if (!result || !result.success || !Array.isArray(result.meshes) || !result.meshes.length)
+      throw new Error('Không đọc được mô hình 3D trong “' + name + '” (' + fmtBytes(size) +
         '). File có thể bị hỏng, không phải bản vẽ STEP hợp lệ, hoặc quá lớn với bộ nhớ của máy. ' +
         'Bạn thử bấm “Mở file mẫu” để kiểm tra app, và gửi file này cho Muse để kiểm tra giúp.');
-    buildModel(result, name, buffer.byteLength);
+    setLoading(true, 'Đang hiển thị mô hình…', name);
+    await nextFrame();
+    buildModel(result, name, size);
     if (!state.parts.length)
       throw new Error('File “' + name + '” không chứa chi tiết 3D nào hiển thị được.');
     toast('Đã mở “' + name + '” — ' + state.parts.length + ' chi tiết.');
   } catch (err) {
     console.error(err);
     toast('Lỗi mở file: ' + (err && err.message ? err.message : err), true);
-  } finally { setLoading(false); }
+  } finally {
+    clearInterval(timer);
+    $('#loadingElapsed').textContent = '';
+    cancelBtn.style.display = 'none';
+    setLoading(false);
+  }
 }
 
 async function loadFile(file){
@@ -483,7 +589,7 @@ async function loadSample(){
   setLoading(true, 'Đang tải file mẫu…', 'sample.stp');
   await nextFrame();
   try {
-    const res = await fetch('./sample.stp?v=1.0.4', { cache: 'no-cache' });
+    const res = await fetch('./sample.stp?v=1.1.0', { cache: 'no-cache' });
     if (!res.ok) throw new Error('HTTP ' + res.status);
     await loadBuffer(await res.arrayBuffer(), 'sample.stp');
   } catch(e){ setLoading(false); toast('Không tải được file mẫu: ' + e.message, true); }
@@ -943,6 +1049,7 @@ function exportStl(){
 
 /* ---------- UI events ---------- */
 $('#btnSample').addEventListener('click', loadSample);
+$('#btnCancelLoad').addEventListener('click', cancelParsing);
 $('#btnSample2').addEventListener('click', loadSample);
 window.__handleFile = loadFile;
 clearTimeout(window.__fileWatchdog);
