@@ -129,7 +129,7 @@ aside h2{font-size:13px; text-transform:uppercase; letter-spacing:.06em; color:v
 </head>
 <body>
 <header>
-  <div class="logo"><img src="icon.svg" alt=""><div><div class="t">STP 3D Viewer</div><div class="v">Xem bản vẽ 3D · v1.0.1</div></div></div>
+  <div class="logo"><img src="icon.svg" alt=""><div><div class="t">STP 3D Viewer</div><div class="v">Xem bản vẽ 3D · v1.0.2</div></div></div>
   <button id="btnOpen" class="primary">📂 Mở file</button>
   <button id="btnSample">🧊 Mở file mẫu</button>
   <span id="fileName"></span>
@@ -393,7 +393,7 @@ async function loadSample(){
   setLoading(true, 'Đang tải file mẫu…', 'sample.stp');
   await nextFrame();
   try {
-    const res = await fetch('./sample.stp');
+    const res = await fetch('./sample.stp?v=1.0.2', { cache: 'no-cache' });
     if (!res.ok) throw new Error('HTTP ' + res.status);
     await loadBuffer(await res.arrayBuffer(), 'sample.stp');
   } catch(e){ setLoading(false); toast('Không tải được file mẫu: ' + e.message, true); }
